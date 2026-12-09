@@ -8,6 +8,7 @@
 #include "contrib_ops/webgpu/quantization/matmul_nbits.h"
 #include "contrib_ops/webgpu/quantization/matmul_nbits_qlora.h"
 #include "contrib_ops/webgpu/quantization/matmul_nbits_common.h"
+#include "contrib_ops/webgpu/quantization/subgroup_matrix_int8_matmul_nbits.h"
 #include "contrib_ops/webgpu/quantization/subgroup_matrix_matmul_nbits.h"
 #include "contrib_ops/webgpu/quantization/dp4a_matmul_nbits.h"
 #include "contrib_ops/webgpu/webgpu_contrib_kernels.h"
@@ -363,6 +364,18 @@ Status ApplyMatMulNBits(const Tensor* a, const Tensor* b, const Tensor* scales, 
   const uint32_t zp_elements_per_byte = 8 / static_cast<uint32_t>(nbits);
   uint32_t zero_blocks_per_col =
       (n_blocks_per_col + zp_elements_per_byte - 1) / zp_elements_per_byte * zp_elements_per_byte;
+
+  // Experimental dawn support for int8 subgroup matrix matmul with per-channel weights.
+  std::optional<SubgroupMatrixConfig> int8_subgroup_matrix_config;
+  if (!has_qlora_down && !has_qlora_up && !has_weight_idx &&
+      CanApplySubgroupMatrixInt8MatMulNBits(context, accuracy_level, block_size, batch_count, M, N, K,
+                                            static_cast<uint32_t>(nbits),
+                                            y->DataType() == DataTypeImpl::GetType<MLFloat16>(), b->Shape(),
+                                            int8_subgroup_matrix_config)) {
+    return ApplySubgroupMatrixInt8MatMulNBits(a, b, scales, zero_points, bias, M, N, K, block_size,
+                                              static_cast<uint32_t>(nbits), zero_blocks_per_col,
+                                              *int8_subgroup_matrix_config, context, y);
+  }
 
   // apple|intel - Experimental dawn support for subgroup matrix matmul.
   std::optional<SubgroupMatrixConfig> subgroup_matrix_config;
