@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 
 #pragma once
+#include <array>
 #include <string>
 
 #include "core/common/common.h"
@@ -37,11 +38,29 @@ class GraphTransformer {
 
   /** Apply the in-place transformation defined by this transformer to the provided Graph instance.
   @param[out] modified Set to true if the Graph was modified.
+  @param[in] defer_resolve If true, skip calling Graph::Resolve() when modified so the caller can batch it.
   @returns Status with success or error information.
   */
-  Status Apply(Graph& graph, bool& modified, const logging::Logger& logger) const;
+  Status Apply(Graph& graph, bool& modified, const logging::Logger& logger, bool defer_resolve = false) const;
 
   virtual bool ShouldOnlyApplyOnce() const { return false; }
+
+  /** Returns true if Graph::Resolve() can be deferred to the end of the current GraphTransformerManager step
+      after this transformer modifies the graph.
+
+      A transformer should only return true when ALL of the following hold:
+      1. It leaves all graph edges, topological connectivity, and producer/consumer NodeArg lookups
+         (via AddConsumerNode/RemoveConsumerNode/UpdateProducerNode) valid, unlike transformers that
+         rely on Graph::Resolve() to rebuild connections or lookups.
+      2. It preserves valid types and shapes on all modified/output NodeArgs (e.g., by reusing existing
+         NodeArgs rather than introducing untyped/unshaped ones).
+      3. No subsequent transformer in the same step depends on OpSchema / SinceVersion() being bound on
+         any newly added nodes before the end-of-step Graph::Resolve() runs. */
+  virtual bool CanDeferGraphResolve() const { return false; }
+
+  /** Returns operator types such that at least one must be present in the graph (or its subgraphs)
+      for this transformer to match anything. Returning an empty span means the transformer always runs. */
+  virtual gsl::span<const std::string_view> GetRequiredOpTypes() const { return {}; }
 
  protected:
   /** Helper method to call ApplyImpl on any subgraphs in the Node. */
