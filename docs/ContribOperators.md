@@ -2008,7 +2008,7 @@ This version of the operator has been available since version 1 of the 'com.micr
 <dt><tt>present_value</tt> (optional) : TCacheV</dt>
 <dd>Updated main value cache in BNSH layout.</dd>
 <dt><tt>validation_status</tt> (optional) : M</dt>
-<dd>Optional CUDA-only int32 status: 0 when valid, otherwise a validation code (1-8: selection, sequence-length or rotary-position errors; 9: inconsistent committed_length cursor; 10: invalid INT8 cache scale).</dd>
+<dd>Optional CUDA-only int32 status: 0 when valid, otherwise a validation code (1-8: selection, sequence-length or rotary-position errors; 9: inconsistent committed_length cursor; 10: invalid INT8 cache scale; 11: rejected SealKV CPTC row length, whose output is NaN).</dd>
 <dt><tt>present_key_side</tt> (optional) : SK</dt>
 <dd>Updated key-cache side plane for dynamic per-token formats (k_cache_format k8v4 / nvfp4_g16), with the shape and type of key_scale. May alias key_scale; otherwise key_scale is copied into it before the new tokens' scales are written. Requires key_scale.</dd>
 <dt><tt>present_value_side</tt> (optional) : SV</dt>
@@ -6992,7 +6992,7 @@ This version of the operator has been available since version 1 of the 'com.micr
 <dd>Epsilon of the parameterless V RMSNorm enabled by 'v_rms_norm'. Must be finite and positive. Default value is 1e-6.</dd>
 </dl>
 
-#### Inputs (8 - 28)
+#### Inputs (8 - 29)
 
 <dl>
 <dt><tt>query</tt> : T</dt>
@@ -7051,6 +7051,8 @@ This version of the operator has been available since version 1 of the 'com.micr
 <dd>Optional host-tier key side-plane cache addressed by tiered block_table ids >= num_device_blocks.</dd>
 <dt><tt>v_scale_host</tt> (optional) : T_V_SCALE</dt>
 <dd>Optional host-tier value side-plane cache addressed by tiered block_table ids >= num_device_blocks.</dd>
+<dt><tt>cptc_cache_generation</tt> (optional) : TI64</dt>
+<dd>Optional CPU int64 scalar identifying the contents of the bound SealKV CPTC page pool. Use the same generation for ordinary continuations and a new generation before reading externally recycled or restored pages, even if the addresses and packed contents are unchanged. Without this input, CPTC uses only the packed cache.</dd>
 </dl>
 
 #### Outputs (1 - 5)
@@ -7086,7 +7088,7 @@ This version of the operator has been available since version 1 of the 'com.micr
 <dt><tt>S</tt> : tensor(int32)</dt>
 <dd>Constrain Positional inputs to int tensor.</dd>
 <dt><tt>TI64</tt> : tensor(int64)</dt>
-<dd>Constrain optional position_ids to int64 tensor.</dd>
+<dd>Constrain position_ids and cptc_cache_generation to int64.</dd>
 </dl>
 
 

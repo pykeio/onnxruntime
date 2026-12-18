@@ -453,6 +453,21 @@ std::string CheckKernelRequirements(const Node& node, const DerivedGeometry& geo
     if (HasInput(node, 23)) {
       return "speculative tree verification (tree_parent_ids) is not implemented with " + path;
     }
+    if (pair.k.encoding == KvEncoding::kCptc || pair.v.encoding == KvEncoding::kCptc) {
+      if (HasInput(node, 10)) {
+        return "SealKV CPTC on PagedAttention does not support slot_mapping (block_table + past_seqlens required)";
+      }
+      if (HasInput(node, 3)) {
+        const NodeArg* kc = node.InputDefs()[3];
+        if (kc != nullptr && kc->Shape() != nullptr && kc->Shape()->dim_size() == 4 &&
+            kc->Shape()->dim(1).has_dim_value()) {
+          const int64_t blk = kc->Shape()->dim(1).dim_value();
+          if (blk < 16 || (blk % 16) != 0) {
+            return "SealKV CPTC on PagedAttention requires block_size to be a positive multiple of 16";
+          }
+        }
+      }
+    }
     if (GetStringAttr(node, "kv_cache_layout", "SEPARATE") == "LATENT") {
       return "kv_cache_layout=LATENT is not implemented with " + path;
     }
@@ -462,6 +477,10 @@ std::string CheckKernelRequirements(const Node& node, const DerivedGeometry& geo
     }
   }
   if (op == "DynamicSparseAttention") {
+    if ((pair.k.encoding == KvEncoding::kCptc || pair.v.encoding == KvEncoding::kCptc) &&
+        (!HasOutput(node, 1) || !HasOutput(node, 2))) {
+      return "SealKV CPTC on DynamicSparseAttention requires both present-cache outputs for in-place K/V bindings";
+    }
     auto is_dynamic = [](const KvFormat& f) {
       return f.scale.granularity == KvQuantGranularity::kPerTokenHead ||
              f.scale.granularity == KvQuantGranularity::kPerGroup;
@@ -469,8 +488,8 @@ std::string CheckKernelRequirements(const Node& node, const DerivedGeometry& geo
     if ((is_dynamic(pair.k) || is_dynamic(pair.v)) &&
         (GetStringAttr(node, "attention_mode", "selected_only") != "selected_only" ||
          GetStringAttr(node, "selected_kv_source", "main") != "main")) {
-      return "dynamic KV formats (k8v4, nvfp4_g16) support only attention_mode='selected_only' with "
-             "selected_kv_source='main'";
+      return "dynamic KV formats (k8v4, nvfp4_g16, k4v4_cptc, k4v2_cptc, k2v2_cptc) support only "
+             "attention_mode='selected_only' with selected_kv_source='main'";
     }
   }
   return {};
@@ -488,6 +507,9 @@ Status ParseKvCacheLayoutConfig(const ConfigOptions& config_options, KvCacheLayo
                       "Invalid '", kOrtSessionOptionsKvCachePreset, "': '", preset, "': ", err);
     out.has_any_setting = true;
   }
+  const bool inherited_cptc_window = out.global_pair.window && preset.find('|') == std::string::npos &&
+                                     out.global_pair.k.encoding == KvEncoding::kCptc &&
+                                     out.global_pair.v.encoding == KvEncoding::kCptc;
 
   std::string fmt_k, fmt_v, gran_k, gran_v;
   const bool has_k = config_options.TryGetConfigEntry(kOrtSessionOptionsKvCacheFormatK, fmt_k) && !fmt_k.empty();
@@ -510,6 +532,20 @@ Status ParseKvCacheLayoutConfig(const ConfigOptions& config_options, KvCacheLayo
   } else if (!gran_v.empty()) {
     ORT_RETURN_IF_NOT(ApplyKvGranularityOverride(out.global_pair.v, gran_v, err),
                       "Invalid '", kOrtSessionOptionsKvCacheGranularityV, "': ", err);
+    out.has_any_setting = true;
+  }
+
+  if (inherited_cptc_window && has_k && has_v &&
+      out.global_pair.k.encoding != KvEncoding::kCptc && out.global_pair.v.encoding != KvEncoding::kCptc) {
+    out.global_pair.window.reset();
+  }
+
+  std::string window_str;
+  if (config_options.TryGetConfigEntry(kOrtSessionOptionsKvCacheWindow, window_str) && !window_str.empty()) {
+    KvRecentWindow w;
+    ORT_RETURN_IF_NOT(ParseKvWindow(window_str, w, err),
+                      "Invalid '", kOrtSessionOptionsKvCacheWindow, "': ", err);
+    out.global_pair.window = std::move(w);
     out.has_any_setting = true;
   }
 
@@ -834,7 +870,8 @@ Status KvCacheLayoutTransformer::ApplyImpl(Graph& graph, bool& modified, int gra
       plan.rewrite_v = !v_already;
     }
     const bool format_rewrite = plan.RetypesCache();
-    if (!format_rewrite && !(tier_requested && !already_tiered)) {
+    const bool needs_window_check = wants_format && pair.window.has_value();
+    if (!format_rewrite && !needs_window_check && !(tier_requested && !already_tiered)) {
       return Status::OK();
     }
 
@@ -875,6 +912,9 @@ Status KvCacheLayoutTransformer::ApplyImpl(Graph& graph, bool& modified, int gra
                               << "' unchanged: " << reason;
         return skip();
       }
+    }
+    if (!format_rewrite && !(tier_requested && !already_tiered)) {
+      return Status::OK();
     }
 
     if (dry_run && format_rewrite) {

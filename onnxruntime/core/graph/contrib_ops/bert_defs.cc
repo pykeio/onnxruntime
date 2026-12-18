@@ -9,6 +9,7 @@
 
 #include "core/graph/constants.h"
 #include "core/common/safeint.h"
+#include "core/framework/kv_cache_format.h"
 #include "core/graph/contrib_ops/contrib_defs.h"
 #include "core/graph/contrib_ops/quantization_defs.h"
 #include "core/graph/contrib_ops/onnx_function_util.h"
@@ -782,7 +783,7 @@ ONNX_MS_OPERATOR_SET_SCHEMA(
         .Output(3, "validation_status",
                 "Optional CUDA-only int32 status: 0 when valid, otherwise a validation code (1-8: selection, "
                 "sequence-length or rotary-position errors; 9: inconsistent committed_length cursor; "
-                "10: invalid INT8 cache scale).",
+                "10: invalid INT8 cache scale; 11: rejected SealKV CPTC row length, whose output is NaN).",
                 "M", OpSchema::Optional)
         .Output(4, "present_key_side",
                 "Updated key-cache side plane for dynamic per-token formats (k_cache_format k8v4 / nvfp4_g16), with "
@@ -2616,6 +2617,14 @@ ONNX_MS_OPERATOR_SET_SCHEMA(
                "Optional host-tier value side-plane cache addressed by tiered block_table ids >= num_device_blocks.",
                "T_V_SCALE",
                OpSchema::Optional)
+        .Input(kv_cache::kPagedCptcCacheGenerationInput,
+               "cptc_cache_generation",
+               "Optional CPU int64 scalar identifying the contents of the bound SealKV CPTC page pool. Use the same "
+               "generation for ordinary continuations and a new generation before reading externally recycled or "
+               "restored pages, even if the addresses and packed contents are unchanged. Without this input, CPTC "
+               "uses only the packed cache.",
+               "TI64",
+               OpSchema::Optional)
         .Output(0,
                 "output",
                 "2D output tensor with shape (num_tokens, num_heads * v_head_size), which is "
@@ -2658,7 +2667,7 @@ ONNX_MS_OPERATOR_SET_SCHEMA(
         .TypeConstraint("T_PARAM", {"tensor(float)"},
                         "Constrain learned relative-position and clipping parameters to float tensors.")
         .TypeConstraint("S", {"tensor(int32)"}, "Constrain Positional inputs to int tensor.")
-        .TypeConstraint("TI64", {"tensor(int64)"}, "Constrain optional position_ids to int64 tensor.")
+        .TypeConstraint("TI64", {"tensor(int64)"}, "Constrain position_ids and cptc_cache_generation to int64.")
         .TypeAndShapeInferenceFunction([](ONNX_NAMESPACE::InferenceContext& ctx) {
           PagedAttentionTypeAndShapeInference(ctx);
           PropagatePagedSideOutputs(ctx, 14, 15);
